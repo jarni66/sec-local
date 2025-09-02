@@ -27,7 +27,7 @@ headers = {
         'sec-fetch-dest': 'empty',
         'sec-fetch-mode': 'cors',
         'sec-fetch-site': 'same-site',
-        'user-agent': 'Mario bot project resnatim@gmail.com',
+        'user-agent': 'Mario bot project nizar.rizax@gmail.com',
     }
 
 
@@ -45,7 +45,7 @@ class ProcessCIK:
     def save_form(self):
         if self.records:
             df = pd.DataFrame(self.records)
-            op_path = f"cik_forms/cik_forms3.csv"
+            op_path = f"cik_forms/cik_forms2.csv"
 
             # If file exists → append without headers
             if os.path.exists(op_path):
@@ -112,10 +112,29 @@ class ProcessACSN:
         rep_date = self.record.get("reportDate").replace('-','_')
         self.file_prefix = f"{self.cik}_{self.acsn.replace('-','_')}_{rep_date}"
 
+        self.raw_path = f"raw_txt/{rep_date}"
+        os.makedirs(self.raw_path, exist_ok=True)
+
     def save_data(self):
         """
         Save result data to parquet file to the bucket
         """
+        col_names = [
+                "name_of_issuer",
+                "title_of_class",
+                "cusip",
+                "figi",
+                "value",
+                "shares_or_percent_amount",
+                "shares_or_percent_type",
+                "put_call",
+                "investment_discretion",
+                "other_manager",
+                "voting_authority_sole",
+                "voting_authority_shared",
+                "voting_authority_none",
+        ]
+        
         rep_date = self.record.get("reportDate").replace('-','_')
         file_name = self.file_prefix + '.parquet'
         date_path = f"sec_forms/{rep_date}"
@@ -123,44 +142,53 @@ class ProcessACSN:
 
 
         op_path = f"sec_forms/{rep_date}/{file_name}"
-        if self.info_table_records:
-            df = pd.DataFrame(self.info_table_records)
-            df = df.replace("", np.nan)
+        
+        df = pd.DataFrame(self.info_table_records, columns=col_names, dtype=str)
+        df = df.replace("", np.nan)
 
-            df = df.dropna(subset=['name_of_issuer'])
+        df = df.dropna(subset=['name_of_issuer'])
 
-            df['business_address'] = self.record.get("business_address")
-            df['mailing_address'] = self.record.get("mailing_address")
-            df['report_date'] = self.record.get("reportDate")
-            df['filling_date'] = self.record.get("filingDate")
-            df['acsn'] = self.record.get("accessionNumber")
-            df['cik'] = self.record.get("cik")
-            df['value_multiplies'] = self.record.get("value_multiplies")
-            df['scraping_url'] = self.full_txt_url
-            df['scraping_timestamp'] = datetime.now().strftime('%Y-%m-%d %H:%M:%S')
-            try:
-                # Checking column if not exist fill with nan
-                for column, dtype in config.bq_dtype.items():
-                    if column not in df.columns:
-                        df[column] = np.nan
-                df = df.astype(config.bq_dtype)
-                print(f"SAVED {op_path}", len(df))
-                
-                df.to_parquet(op_path, index=False)
-                self.record['upload_to_bucket_status'] = ""
-                self.record['table_path'] = op_path
+        df['business_address'] = self.record.get("business_address")
+        df['mailing_address'] = self.record.get("mailing_address")
+        df['report_date'] = self.record.get("reportDate")
+        df['filling_date'] = self.record.get("filingDate")
+        df['acsn'] = self.record.get("accessionNumber")
+        df['cik'] = self.record.get("cik")
+        df['value_multiplies'] = self.record.get("value_multiplies")
+        df['scraping_url'] = self.full_txt_url
+        df['scraping_timestamp'] = datetime.now().strftime('%Y-%m-%d %H:%M:%S')
+        try:
+            cols_to_clean = [
+                "value", 
+                "shares_or_percent_amount", 
+                "voting_authority_sole",
+                "voting_authority_shared",
+                "voting_authority_none"]
 
-                
-            except Exception as e:
-                err = traceback.format_exc()
-                error = f"Error in save_data : {str(err)}"
-                # print(error)
-                df.to_csv(f"failed/{file_name.replace('.parquet','.csv')}", index=False)
-                self.record['table_path'] = f"failed/{file_name.replace('.parquet','.csv')}"
-                self.record['upload_to_bucket_status'] = error
-        else:
-            self.record['upload_to_bucket_status'] = "record empty"
-            self.record['table_path'] = ""
+            for col in cols_to_clean:
+                df[col] = df[col].str.replace(",", "")
+
+            # Checking column if not exist fill with nan
+            for column, dtype in config.bq_dtype.items():
+                if column not in df.columns:
+                    df[column] = np.nan
+
+            df = df.astype(config.bq_dtype)
+            print(f"SAVED {op_path}", len(df))
+            
+            df.to_parquet(op_path, index=False)
+            self.record['upload_to_bucket_status'] = ""
+            self.record['table_path'] = op_path
+
+            
+        except Exception as e:
+            err = traceback.format_exc()
+            error = f"Error in save_data : {str(err)}"
+            print(error)
+            df.to_csv(f"failed/{file_name.replace('.parquet','.csv')}", index=False)
+            self.record['table_path'] = f"failed/{file_name.replace('.parquet','.csv')}"
+            self.record['upload_to_bucket_status'] = error
+
             
     def check_value_multiplies(self,url):
         response = requests.get(url, headers=headers)
@@ -169,8 +197,10 @@ class ProcessACSN:
             match = re.search(r'x\$(\d+)', text_body)
             if match:
                 return int(match.group(1))
-            else:
-                return 1
+            # Check for [thousands]
+            if "[thousands]" in text_body.lower():
+                return 1000
+            return 1
         else:
             print("Check value multiplies",response.status_code)
 
@@ -237,8 +267,8 @@ class ProcessACSN:
             return result
         else:
             self.record['parser'] = 4
-            return self.parser_llm(req_text)
-            # return []
+            # return self.parser_llm(req_text)
+            return []
 
     def parser(self, req_text):
         # self.record['parser'] = 1
@@ -613,15 +643,42 @@ class ProcessACSN:
     def parser_llm(self, req_text):
         table_res = []
         print("Start LLM Parser")
-        # table_texts = re.findall(r"<TABLE>(.*?)</TABLE>", req_text, flags=re.S)
         table_texts = re.findall(r"<table>(.*?)</table>", req_text, flags=re.S | re.I)
         if table_texts:
-            
             for table_str in table_texts:
-                if 'name of issuer' in table_str.lower():
-                    print("RUnning extract llm")
+                if 'issuer' in table_str.lower():
+                    print("Running extract llm")
                     extract_res = asyncio.run(llm_parser.get_records(table_str))
                     table_res += extract_res
+
+        elif 'issuer' in req_text.lower():
+            extract_res = asyncio.run(llm_parser.get_records(req_text))
+            table_res += extract_res
+
+        for entry in table_res:
+            entry['value'] = entry['value'].replace(',','')
+            entry['value'] = entry['value'] if entry['value'].strip() != "" else '0'
+            entry['value'] = int(entry['value'])
+
+            entry['shares_or_percent_amount'] = entry['shares_or_percent_amount'].replace(',','')
+            entry['shares_or_percent_amount'] = entry['shares_or_percent_amount'] if entry['shares_or_percent_amount'].strip() != "" else '0'
+            entry['shares_or_percent_amount'] = int(entry['shares_or_percent_amount'])
+
+
+            entry['voting_authority_sole'] = entry['voting_authority_sole'].replace(',','')
+            entry['voting_authority_sole'] = entry['voting_authority_sole'] if entry['voting_authority_sole'].strip() != "" else '0'
+            entry['voting_authority_sole'] = int(entry['voting_authority_sole'])
+
+
+            entry['voting_authority_shared'] = entry['voting_authority_shared'].replace(',','')
+            entry['voting_authority_shared'] = entry['voting_authority_shared'] if entry['voting_authority_shared'].strip() != "" else '0'
+            entry['voting_authority_shared'] = int(entry['voting_authority_shared'])
+
+
+            entry['voting_authority_none'] = entry['voting_authority_none'].replace(',','')
+            entry['voting_authority_none'] = entry['voting_authority_none'] if entry['voting_authority_none'].strip() != "" else '0'
+            entry['voting_authority_none'] = int(entry['voting_authority_none'])
+
         return table_res
 
     def get_info_table(self):
@@ -630,7 +687,7 @@ class ProcessACSN:
         response = requests.get(url_text, headers=headers)
         if response.status_code == 200:
             text_body = response.text
-            raw_path = f"raw_txt/{self.file_prefix}.txt"
+            raw_path = f"{self.raw_path}/{self.file_prefix}.txt"
             with open(raw_path, "w", encoding="utf-8") as f:
                 f.write(text_body)
 
@@ -666,8 +723,23 @@ class ProcessACSN:
                 self.save_data()
                 self.record['process'] = ''
             except Exception as e:
+                print("error process", e)
                 err = traceback.format_exc()
                 self.record['process'] = str(err)
+
+    def run_check_multiplies(self):
+        index_res = self.get_html_info_table()
+        if index_res.get("complete_txt"):
+            self.full_txt_url = index_res.get("complete_txt")
+
+
+        url_html_info_table = index_res.get('info_html')
+        if url_html_info_table:
+            self.record['url_html_info_table'] = url_html_info_table
+            self.record['value_multiplies'] = self.check_value_multiplies(url_html_info_table)
+        else:
+            self.record['url_html_info_table'] = ""
+            self.record['value_multiplies'] = self.check_value_multiplies(self.full_txt_url)
 
 
 
